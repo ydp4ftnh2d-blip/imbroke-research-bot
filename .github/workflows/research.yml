@@ -1,0 +1,101 @@
+name: Quant Research
+on:
+  schedule:
+    - cron: '17 7 * * *'
+      timezone: America/Denver
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: Preview only in the Actions log
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: quant-research
+  cancel-in-progress: false
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read arXiv and prepare Discord digest
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          PREVIEW: ${{ inputs.preview }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, time, html
+          import xml.etree.ElementTree as ET
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          from pathlib import Path
+
+          preview = os.environ.get('PREVIEW') == 'true' or not os.environ.get('WEBHOOK')
+          hook = os.environ.get('WEBHOOK', '').strip().split('?')[0]
+          if not preview and not re.fullmatch(r'https://discord\.com/api/webhooks/\d+/[\w.-]+', hook):
+              raise SystemExit('Check the DISCORD_WEBHOOK repository secret.')
+          path = Path('posted-arxiv.txt')
+          history = path.read_text().splitlines() if path.exists() else []
+          seen = set(history)
+          papers = []
+          with urlopen('https://rss.arxiv.org/rss/q-fin', timeout=40) as response:
+              root = ET.parse(response)
+          if root.find('channel') is None:
+              raise SystemExit('Unexpected feed format')
+          for item in root.findall('./channel/item'):
+              desc = item.findtext('description') or ''
+              kind = item.findtext('{*}announce_type') or ''
+              if not kind:
+                  match = re.search(r'Announce Type:\s*([\w-]+)', desc, re.I)
+                  if not match:
+                      raise SystemExit('Missing announcement type')
+                  kind = match[1]
+              if kind.strip().lower() not in ('new','cross'):
+                  continue
+              pid = re.search(r'/abs/(\d{4}\.\d{4,5})(?:v\d+)?$', item.findtext('link','').strip())
+              if not pid:
+                  raise SystemExit('Unexpected arXiv ID')
+              key = pid[1]
+              if key in seen:
+                  continue
+              seen.add(key)
+              title = ' '.join(html.unescape(item.findtext('title','')).split())[:220]
+              cats = ', '.join(c.text for c in item.findall('category') if c.text and c.text.startswith('q-fin'))[:75]
+              papers.append((key, {'title': title, 'url': 'https://arxiv.org/abs/'+key,
+                  'description': (cats or 'Quantitative finance')+'  •  [Open PDF](https://arxiv.org/pdf/'+key+')',
+                  'color': 0x65DFC0}))
+          print('Unposted papers:', len(papers))
+          for i in range(0,len(papers),8):
+              batch = papers[i:i+8]
+              payload = {'username':'Research Bot', 'allowed_mentions':{'parse':[]},
+                         'content':'**Quantitative Finance**  •  arXiv preprints',
+                         'embeds':[card for _,card in batch]}
+              if preview:
+                  print(json.dumps(payload,ensure_ascii=False))
+                  continue
+              req = Request(hook+'?wait=true', data=json.dumps(payload).encode(),
+                            headers={'Content-Type':'application/json','User-Agent':'QuantResearch/1.0'})
+              for attempt in range(3):
+                  try:
+                      with urlopen(req,timeout=30) as result:
+                          if not json.load(result).get('id'):
+                              raise SystemExit('Discord did not confirm delivery')
+                      break
+                  except HTTPError as error:
+                      if error.code != 429 or attempt == 2:
+                          raise SystemExit(f'Discord HTTP {error.code}') from None
+                      time.sleep(float(json.load(error)['retry_after'])+1)
+              history.extend(key for key,_ in batch)
+              path.write_text('\n'.join(history[-5000:])+'\n')
+              time.sleep(2)
+          PY
+      - name: Save confirmed deliveries
+        if: always() && !inputs.preview
+        run: |
+          test -f posted-arxiv.txt || exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add posted-arxiv.txt
+          git diff --cached --quiet || (git commit -m 'Record arXiv deliveries' && git push)
