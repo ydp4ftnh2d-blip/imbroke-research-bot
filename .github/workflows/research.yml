@@ -81,15 +81,10 @@ jobs:
                   'description': (cats or 'Quantitative finance')+'  •  [Open PDF](https://arxiv.org/pdf/'+key+')',
                   'color': 0x65DFC0}))
           print('Unposted papers:', len(papers))
-          test = os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_RUN_ATTEMPT']=='1' and json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['before']=='545dee7bb1eecb772c85d1388ccea7612368a65c'
-          sample = test and not papers
-          if test:
-              preview = False
-              papers = papers[:1] or [('1011.6402', {'title':'The Price Impact of Order Book Events','url':'https://arxiv.org/abs/1011.6402','description':'Market microstructure  •  [Open PDF](https://arxiv.org/pdf/1011.6402)','color':0x65DFC0})]
           for i in range(0,len(papers),8):
               batch = papers[i:i+8]
               payload = {'username':'Research Bot', 'allowed_mentions':{'parse':[]},
-                         'content':'**Research Bot • Delivery test**  •  Archive selection' if sample else '**Quantitative Finance**  •  arXiv preprints',
+                         'content':'**Quantitative Finance**  •  arXiv preprints',
                          'embeds':[card for _,card in batch]}
               if preview:
                   print(json.dumps(payload,ensure_ascii=False))
@@ -99,22 +94,19 @@ jobs:
               for attempt in range(3):
                   try:
                       with urlopen(req,timeout=30) as result:
-                          receipt = json.load(result)
-                          if not receipt.get('id'):
+                          if not json.load(result).get('id'):
                               raise SystemExit('Discord did not confirm delivery')
-                          print('Delivery confirmed', batch[0][0], receipt['id'], len(receipt.get('embeds',[])))
                       break
                   except HTTPError as error:
                       if error.code != 429 or attempt == 2:
                           raise SystemExit(f'Discord HTTP {error.code}') from None
                       time.sleep(float(json.load(error)['retry_after'])+1)
-              if sample: continue
               history.extend(key for key,_ in batch)
               path.write_text('\n'.join(history[-5000:])+'\n')
               time.sleep(2)
           PY
       - name: Save confirmed deliveries
-        if: always() && !cancelled() && !inputs.preview
+        if: always() && github.event_name != 'push' && !inputs.preview
         run: |
           test -f posted-arxiv.txt || exit 0
           git config user.name 'github-actions[bot]'
