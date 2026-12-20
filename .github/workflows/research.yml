@@ -1,5 +1,8 @@
 name: Quant Research
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/research.yml']
   schedule:
     - cron: '17 7 * * *'
       timezone: America/Denver
@@ -23,7 +26,7 @@ jobs:
       - name: Read arXiv and prepare Discord digest
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-          PREVIEW: ${{ inputs.preview }}
+          PREVIEW: ${{ github.event_name == 'push' || inputs.preview }}
         run: |
           python3 - <<'PY'
           import os, json, re, time, html
@@ -32,10 +35,21 @@ jobs:
           from urllib.error import HTTPError
           from pathlib import Path
 
-          preview = os.environ.get('PREVIEW') == 'true' or not os.environ.get('WEBHOOK')
+          preview = os.environ.get('PREVIEW') == 'true'
           hook = os.environ.get('WEBHOOK', '').strip().split('?')[0]
-          if not preview and not re.fullmatch(r'https://discord\.com/api/webhooks/\d+/[\w.-]+', hook):
+          if not re.fullmatch(r'https://discord\.com/api/webhooks/\d+/[\w.-]+', hook):
               raise SystemExit('Check the DISCORD_WEBHOOK repository secret.')
+          if preview:
+              try:
+                  with urlopen(Request(hook, headers={'User-Agent':'QuantResearch/1.0'}), timeout=20) as result:
+                      valid = json.load(result).get('id') == hook.split('/')[-2]
+              except HTTPError as exc:
+                  raise SystemExit(f'Discord validation HTTP {exc.code}') from None
+              except Exception:
+                  raise SystemExit('Discord validation request failed') from None
+              if not valid:
+                  raise SystemExit('Unexpected webhook response')
+              print('Discord webhook verified. Preview only.')
           path = Path('posted-arxiv.txt')
           history = path.read_text().splitlines() if path.exists() else []
           seen = set(history)
@@ -92,7 +106,7 @@ jobs:
               time.sleep(2)
           PY
       - name: Save confirmed deliveries
-        if: always() && !inputs.preview
+        if: always() && github.event_name != 'push' && !inputs.preview
         run: |
           test -f posted-arxiv.txt || exit 0
           git config user.name 'github-actions[bot]'
